@@ -332,55 +332,67 @@ function rPublico(){
 /* ---------- influencers ---------- */
 const addDias=(s,n)=>{const x=new Date(s+'T12:00:00');x.setDate(x.getDate()+n);return x.toISOString().slice(0,10);};
 const difDias=(a,b)=>Math.round((new Date(b+'T12:00:00')-new Date(a+'T12:00:00'))/864e5);
-/* ganho "sem anúncio" por dia entre leituras seguidas do perfil (só leituras com o atribuído pelo Meta) */
-function baseOrg(){
+const JAN=2; /* dias depois do repost em que o efeito ainda conta */
+const publicados=L=>L.filter(i=>(i.status||'Publicado')==='Publicado'&&i.data_repost&&i.data_repost<=D.lido_em);
+/* ganho "sem anúncio" por dia entre leituras seguidas do perfil que NÃO têm nenhum repost dentro (nem nos dias de efeito) */
+function baseOrg(pub){
   const S=(D.seguidores_perfil||[]).filter(r=>r.atrib!=null), o=[];
-  for(let i=1;i<S.length;i++){const n=difDias(S[i-1].data,S[i].data); if(n<=0)continue;
-    const org=(S[i].total-S[i-1].total)-(S[i].atrib-S[i-1].atrib); o.push({de:S[i-1].data,ate:S[i].data,dias:n,org});}
+  for(let i=1;i<S.length;i++){const de=S[i-1].data, ate=S[i].data, n=difDias(de,ate); if(n<=0)continue;
+    if(pub.some(p=>addDias(p.data_repost,JAN)>=de&&p.data_repost<=ate))continue;
+    o.push({de,ate,dias:n,org:(S[i].total-S[i-1].total)-(S[i].atrib-S[i-1].atrib)});}
   const dias=o.reduce((s,r)=>s+r.dias,0), org=o.reduce((s,r)=>s+r.org,0);
   return {itens:o,dias,org,pd:dias>0?org/dias:null};
 }
-/* o que o perfil ganhou sem anúncio entre a última leitura ANTES do repost e a primeira leitura a partir de repost + janela */
-function janelaInf(inf,B){
-  if(!inf.data_repost||B.pd==null)return null;
-  const S=(D.seguidores_perfil||[]).filter(r=>r.atrib!=null), fim=addDias(inf.data_repost,inf.janela_dias||2);
-  const a=S.filter(r=>r.data<inf.data_repost).pop(), b=S.find(r=>r.data>=fim);
+/* o que o perfil ganhou sem anúncio entre a última leitura ANTES do primeiro repost e a primeira leitura depois do último repost + efeito */
+function janelaDe(reposts,B){
+  if(!reposts.length||B.pd==null)return null;
+  const S=(D.seguidores_perfil||[]).filter(r=>r.atrib!=null), ini=reposts.map(r=>r.data_repost).sort()[0], fim=addDias(reposts.map(r=>r.data_repost).sort().pop(),JAN);
+  const a=S.filter(r=>r.data<ini).pop(), b=S.find(r=>r.data>=fim);
   if(!a||!b)return null;
   const n=difDias(a.data,b.data), org=(b.total-a.total)-(b.atrib-a.atrib);
   return {de:a.data,ate:b.data,dias:n,org,acima:org-B.pd*n};
 }
 function rInfluencers(){
-  const L=D.influencers||[], B=baseOrg(), sgn=n=>(n>0?'+':n<0?'−':'')+int(Math.abs(n));
-  const rows=L.map(i=>({...i,j:janelaInf(i,B)}));
+  const L=D.influencers||[], pub=publicados(L), B=baseOrg(pub), sgn=n=>(n>0?'+':n<0?'−':'')+int(Math.abs(n));
+  const rows=L.map(i=>{const eh=pub.includes(i), j=eh?janelaDe([i],B):null;
+    const mistura=j?pub.filter(o=>o!==i&&o.data_repost>=j.de&&o.data_repost<=j.ate):[];
+    return {...i,j,mistura};});
+  const G=janelaDe(pub,B), custoTot=pub.every(p=>ok(p.custo_permuta))&&pub.length?sum(pub,'custo_permuta'):null;
   const cols=[
-   {t:'Influencer',tx:1,f:r=>'<b>'+esc(r.handle)+'</b>'},
-   {t:'Visita',f:r=>r.data_visita?dd(r.data_visita):'—'},
+   {t:'Influencer',tx:1,f:r=>'<b>'+esc(r.handle)+'</b>'+(r.fixado?' <span class="chip">fixado no perfil</span>':'')+(r.link?` <a href="${esc(r.link)}" target="_blank" rel="noopener">post</a>`:'')},
+   {t:'Situação',tx:1,f:r=>esc(r.status||'Publicado')},
    {t:'Repost',f:r=>r.data_repost?dd(r.data_repost):'—'},
    {t:'Seguidores dele',f:r=>int(r.seguidores)},
    {t:'Engajamento',f:r=>ok(r.engajamento_pct)?pct(r.engajamento_pct):'—'},
+   {t:'Visualização',f:r=>ok(r.visualizacao_pct)?pct(r.visualizacao_pct):'—'},
+   {t:'Nicho',tx:1,f:r=>esc(r.nicho||'')},
    {t:'Audiência na região',f:r=>ok(r.audiencia_regiao_pct)?pct(r.audiencia_regiao_pct):'—'},
    {t:'Alcance do repost',f:r=>int(r.alcance_repost)},
-   {t:'Ganho sem anúncio na janela',f:r=>r.j?`${sgn(r.j.org)} em ${r.j.dias} d`:'sem leitura'},
-   {t:'Acima do normal',f:r=>r.j?'≈ '+sgn(Math.round(r.j.acima)):'—'},
+   {t:'Ganho do perfil na janela',f:r=>r.j?(r.mistura.length?`${sgn(r.j.org)} em ${r.j.dias} d, junto com mais ${r.mistura.length}`:`${sgn(r.j.org)} em ${r.j.dias} d`):(r.status&&r.status!=='Publicado'?'ainda não publicado':'sem leitura')},
+   {t:'Acima do normal',f:r=>r.j&&!r.mistura.length?'≈ '+sgn(Math.round(r.j.acima)):(r.j?'não separa':'—')},
    {t:'Pedidos com cupom',f:r=>r.cupom?(ok(r.pedidos_cupom)?int(r.pedidos_cupom)+' ('+esc(r.cupom)+')':esc(r.cupom)+' · sem contagem'):'sem cupom'},
-   {t:'Custo (permuta)',f:r=>money(r.custo_permuta)},
-   {t:'Custo por seguidor acima do normal',f:r=>(r.j&&r.j.acima>=1&&ok(r.custo_permuta))?money(r.custo_permuta/r.j.acima):'—'},
-   {t:'Leitura',tx:1,f:r=>esc(r.leitura||'')}];
-  const vazio=!L.length?`<div class="aviso"><b>Nenhum influencer cadastrado ainda.</b> Passe o @, a data da visita e a data do repost de cada um e a tabela passa a calcular o resultado de cada repost.</div>`:'';
-  const faixa=B.itens.length?B.itens.map(r=>`${dd(r.de)}→${dd(r.ate)}: ${sgn(r.org)} em ${r.dias} d`).join(' · '):'';
-  $('#p-influencers').innerHTML=`<h2>Influencers</h2><p class="sub">Quem visitou o restaurante e teve o conteúdo repostado no Mana, e o que cada repost trouxe. Os números do perfil são os do Instagram; o ganho “sem anúncio” é uma estimativa.</p>${vazio}
-  <div class="kpis">
-   ${(()=>{KF=`<span class="est e-parc">estimativa</span>${B.itens.length} intervalos entre leituras do perfil`;return kpi('Ganho normal sem anúncio',ok(B.pd)?'≈ '+dec(B.pd,1)+' por dia':'—',B.dias?('em '+B.dias+' dias medidos'):'precisa de 2 leituras com o atribuído pelo Meta','nu');})()}
-   ${(()=>{KF=`<span class="est e-conf">cadastro</span>influencers na tabela`;return kpi('Influencers acompanhados',int(L.length),'','nu');})()}
-  </div>
-  ${L.length?`<div class="card"><h3>Resultado por influencer</h3>${tabela(cols,rows)}<p class="nota">“Ganho sem anúncio na janela” é o que o perfil ganhou, descontado o que o Meta atribui aos anúncios, entre a última leitura antes do repost e a primeira depois de ${rows.length&&rows[0].janela_dias||2} dias. “Acima do normal” subtrai o ganho normal por dia (cartão acima) vezes os dias da janela. Se não houver leituras que cubram a janela, aparece “sem leitura”.</p></div>`:''}
+   {t:'Combinado',tx:1,f:r=>esc(r.escopo||'')},
+   {t:'Custo (permuta)',f:r=>money(r.custo_permuta)}];
+  const vazio=!L.length?`<div class="aviso"><b>Nenhum influencer cadastrado ainda.</b></div>`:'';
+  const juntos=pub.length>1&&rows.some(r=>r.mistura.length)?`<div class="aviso"><b>Os reposts caíram muito perto uns dos outros</b> (${dd(pub.map(p=>p.data_repost).sort()[0])} a ${dd(pub.map(p=>p.data_repost).sort().pop())}) e as leituras do perfil são espaçadas, então o painel não consegue separar o efeito de cada um. Veja o resultado do grupo todo abaixo. Para separar daqui para frente, é preciso espaçar os reposts ou ler o perfil antes e depois de cada um.</div>`:'';
+  let kB;
+  KF=B.itens.length?`<span class="est e-parc">estimativa</span>${B.itens.length} intervalo(s) sem repost`:`<span class="est e-sem">sem dado</span>nenhuma leitura sem repost no meio`;
+  kB=kpi('Ganho normal sem anúncio',ok(B.pd)?'≈ '+dec(B.pd,1)+' por dia':'—',B.dias?('em '+B.dias+' dias medidos sem repost'):'ainda não dá para comparar','nu');
+  KF=`<span class="est e-conf">cadastro</span>${pub.length} publicados de ${L.length}`; const kN=kpi('Influencers acompanhados',int(L.length),'','nu');
+  let kG='';
+  if(G){KF=`<span class="est e-parc">estimativa</span>${dd(G.de)} a ${dd(G.ate)} (${G.dias} dias)`;
+    kG=kpi('Ganho do perfil sem anúncio, grupo',sgn(G.org),'normal seria ≈ '+int(Math.round(B.pd*G.dias)),'nu')+kpi('Acima do normal (grupo)','≈ '+sgn(Math.round(G.acima)),custoTot!=null&&G.acima>=1?('permuta de '+money(custoTot)+' no total: '+money(custoTot/G.acima)+' por seguidor'):(custoTot==null?'custo da permuta ainda não informado':''),G.acima>0?'up':'dn');}
+  $('#p-influencers').innerHTML=`<h2>Influencers</h2><p class="sub">Quem visitou o restaurante e teve o conteúdo repostado no Mana, e o que cada repost trouxe. Os números do perfil são os do Instagram; o ganho “sem anúncio” é uma estimativa. Dados de seguidores e engajamento dos influencers: planilha de influencers de novembro.</p>${vazio}${juntos}
+  <div class="kpis">${kB}${kN}${kG}</div>
+  ${L.length?`<div class="card"><h3>Resultado por influencer</h3>${tabela(cols,rows)}<p class="nota">“Ganho do perfil na janela” é o que o perfil ganhou, descontado o que o Meta atribui aos anúncios, entre a última leitura antes do repost e a primeira depois de ${JAN} dias. “Acima do normal” subtrai o ganho normal por dia (cartão acima) vezes os dias da janela. Quando a janela de um repost contém outros, o painel mostra “não separa”. “Engajamento” e “Visualização” são as taxas informadas na planilha de influencers.</p></div>`:''}
   <div class="card"><h3>Como medir cada influencer</h3><ul class="lista">
    <li><b>Antes do repost:</b> anotar a data e a hora. A leitura diária do perfil (manhã e noite) é a linha de base.</li>
    <li><b>Pedir ao influencer um print do Insights dele</b> dos últimos 30 dias: cidades dos seguidores, faixa etária e alcance. Mostra se a audiência mora perto do Jabaquara.</li>
    <li><b>Cupom próprio</b> (por exemplo “MANA-NOME”) no iFood ou no salão: é a única forma de contar pedido com certeza.</li>
    <li><b>Alcance do repost:</b> ler as visualizações, compartilhamentos e salvamentos do story ou reel no mesmo dia, antes de ele sumir (stories duram 24 h).</li>
+   <li><b>Espaçar os reposts</b> (pelo menos 3 dias entre um e outro) para o efeito de cada um aparecer.</li>
    <li><b>Custo:</b> valor da refeição da permuta, a preço de custo ou de venda (definir uma regra e manter a mesma para todos).</li></ul></div>
-  <div class="card"><h3>Limites</h3><p class="nota">Os anúncios continuam rodando, então o ganho de seguidores de um repost se mistura com o dos anúncios; o painel desconta o que o Meta atribui, mas a atribuição tem folga. O ganho normal varia bastante de um intervalo para outro${faixa?' ('+faixa+')':''}. Um repost isolado raramente se destaca desse ruído; o cupom e vários reposts ao longo do tempo é que mostram quem funciona. Os dados dos influencers (seguidores, engajamento, audiência) vêm do que eles mandam ou do que é público e não são conferidos pelo painel.</p></div>`;
+  <div class="card"><h3>Limites</h3><p class="nota">Os anúncios continuam rodando, então o ganho de seguidores de um repost se mistura com o dos anúncios; o painel desconta o que o Meta atribui, mas a atribuição tem folga. O ganho normal vem de poucos intervalos e varia bastante. Um repost isolado raramente se destaca desse ruído; o cupom e vários reposts ao longo do tempo é que mostram quem funciona. Os dados dos influencers (seguidores, engajamento, audiência) vêm da planilha ou do que eles mandam e não são conferidos pelo painel.</p></div>`;
 }
 function rAcessos(){
   const M={ok:['normal','OK'],atencao:['atencao','Conferir'],pendente:['critico','Pendente']};
